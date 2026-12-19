@@ -12,7 +12,7 @@ if(-not $pr.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){
   Start-Sleep 4
   exit
 }
-$script:AppVersion = '19.42'
+$script:AppVersion = '19.43'
 # Only one copy at a time. A second launch asks the first one (maybe hidden in the tray) to show its window, then quits.
 $script:isFirst=$false
 $script:mutex = New-Object Threading.Mutex($true,'Global\PCTweakerSingleInstance',[ref]$script:isFirst)
@@ -240,9 +240,7 @@ foreach($sv in $svcSet){
   if($sv[4] -eq 1){ $h.dg = $true }
   $T += $h
 }
-$T += @{ r='restart'; n='SERVICES: Stop Windows rebooting while you are signed in'; d='Windows will not restart by itself to finish updates while someone is signed in.'; w='Updates can wait until you restart yourself. Pending updates may sit for a while.'; off=$true; dg=$true; i=@(,@('HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU','NoAutoRebootWithLoggedOnUsers',1,'DWord')) }
 $T += @{ r='restart'; n='SERVICES: Keep drivers out of Windows Update'; d='Stops Windows from replacing your graphics and other drivers through Windows Update.'; w='You must update drivers yourself (for example from NVIDIA).'; off=$true; dg=$true; i=@(,@('HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate','ExcludeWUDriversInQualityUpdate',1,'DWord')) }
-$T += @{ r='restart'; n='PRIVACY: Stop Edge preloading at sign-in and running in the background'; d='Stops Edge from launching processes at startup and staying alive after you close it.'; w='Edge opens a little slower. Changes a browser policy.'; off=$true; i=@(@('HKLM:\SOFTWARE\Policies\Microsoft\Edge','StartupBoostEnabled',0,'DWord'),@('HKLM:\SOFTWARE\Policies\Microsoft\Edge','BackgroundModeEnabled',0,'DWord')) }
 $T += @{ r='restart'; n='PRIVACY: Turn off Cortana'; d='Turns off Cortana by policy.'; w='Cortana features stop.'; off=$true; i=@(,@('HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search','AllowCortana',0,'DWord')) }
 $T += @{ r='restart'; n='MEMORY: Turn off Prefetch (little proven benefit)'; d='Fully turns off the prefetching Windows does at startup and app launch.'; w='Can slow the first launch of apps. Little proven benefit on an SSD.'; off=$true; dg=$true; i=@(,@('HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters','EnablePrefetcher',0,'DWord')) }
 $T += @{ r='restart'; n='POWER: Turn off Connected Standby'; d='Stops background network wake while the PC sleeps.'; w='Sleep behaviour changes. Laptops can drain faster or not wake properly.'; off=$true; dg=$true; i=@(,@('HKLM:\SYSTEM\CurrentControlSet\Control\Power','CsEnabled',0,'DWord')) }
@@ -251,6 +249,8 @@ $T += @{ r='restart'; n='GAMING: Serialize timer expiration (little proven benef
 
 $T = @($T | Where-Object{ $_.r -eq 'now' }) + @($T | Where-Object{ $_.r -eq 'refresh' }) + @($T | Where-Object{ $_.r -eq 'restart' })
 
+# Windows hands back -1 as 4294967295. Turn both into the same number before comparing or saving.
+function ConvertTo-DWordInt($v){ $n=[int64]$v; if($n -gt 2147483647){ $n -= 4294967296 }; return [int]$n }
 function Get-Old($p,$n){ try{ $v=(Get-ItemProperty -Path $p -Name $n -ErrorAction Stop).$n; if($null -eq $v){ '<none>' } else { $v } }catch{ '<none>' } }
 
 $script:fail = 0
@@ -402,7 +402,7 @@ function Restore-Rows($rows){
     if($r.p -eq 'NICPROP'){ $sp=$r.n -split '\|',2; if($sp.Count -eq 2){ Set-NetAdapterAdvancedProperty -Name $sp[0] -DisplayName $sp[1] -DisplayValue $r.o -ErrorAction SilentlyContinue }; continue }
     try{
       if($r.o -eq '<none>'){ Remove-ItemProperty -Path $r.p -Name $r.n -ErrorAction SilentlyContinue }
-      else{ $val = if($r.t -eq 'DWord'){[int]$r.o}else{$r.o}; Set-ItemProperty -Path $r.p -Name $r.n -Value $val -Type $r.t -ErrorAction Stop }
+      else{ $val = if($r.t -eq 'DWord'){ConvertTo-DWordInt $r.o}else{$r.o}; Set-ItemProperty -Path $r.p -Name $r.n -Value $val -Type $r.t -ErrorAction Stop }
     }catch{}
   }
   if($orig){ powercfg /setactive $orig }
@@ -480,7 +480,7 @@ function Test-Applied($t){
     if($t.wifi){
       $ads=@(Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object{ $_.InterfaceDescription -match 'Wi-?Fi|Wireless|802\.11|WLAN' })
       if(-not $ads.Count){ return $null }
-      foreach($ad in $ads){ $pm=Get-NetAdapterPowerManagement -Name $ad.Name -ErrorAction SilentlyContinue; if((-not $pm) -or ("$($pm.AllowComputerToTurnOffDevice)" -eq 'Enabled')){ return $false } }
+      $seen=$false; foreach($ad in $ads){ $pm=Get-NetAdapterPowerManagement -Name $ad.Name -ErrorAction SilentlyContinue; if(-not $pm){ continue }; $seen=$true; if("$($pm.AllowComputerToTurnOffDevice)" -eq 'Enabled'){ return $false } }; if(-not $seen){ return $null }
       return $true
     }
     if($t.eee){
@@ -525,7 +525,7 @@ function Test-Applied($t){
     if($items[0] -isnot [array]){ $items=,$items }
     foreach($x in $items){
       $cur = try{ (Get-ItemProperty -Path $x[0] -Name $x[1] -ErrorAction Stop).($x[1]) }catch{ $null }
-      if(($null -eq $cur) -or ("$cur" -ne "$($x[2])")){ return $false }
+      if($null -eq $cur){ return $false }; $want=$x[2]; if($x[3] -eq 'DWord'){ try{ $cur=ConvertTo-DWordInt $cur; $want=ConvertTo-DWordInt $want }catch{} }; if("$cur" -ne "$want"){ return $false }
     }
     return $true
   }catch{ return $null }
@@ -1587,7 +1587,7 @@ function Measure-Frames($csv){
 }
 function Record-Frames($pmExe,$proc,$secs,$outJson){
   $pmExe="$pmExe".Trim('"',' ')
-  if(-not (Test-Path -LiteralPath $pmExe)){ return 'PresentMon was not found. Download the free PresentMon console program, then use Browse to point at it.' }
+  if(-not $pmExe -or -not (Test-Path -LiteralPath $pmExe)){ return 'PresentMon was not found. Download the free PresentMon console program, then use Browse to point at it.' }
   $pn=($proc -replace '\.exe$','')
   if(-not @(Get-Process -Name $pn -ErrorAction SilentlyContinue).Count){ return "The game is not running ($proc). Start your game and get into a match or practice first, then click Record." }
   $secs=[int]$secs; if($secs -lt 15){ $secs=15 }; if($secs -gt 300){ $secs=300 }
@@ -2974,7 +2974,7 @@ $sb1.Add_Click({
   $picked=@(); for($k=0;$k -lt $SV.Count;$k++){ if($sl.GetItemChecked($k)){ $picked += $SV[$k][0]; Disable-Svc $SV[$k][0] } }
   Start-Sleep -Milliseconds 700
   $off=@(); $still=@(); $skip=@()
-  foreach($nm in $picked){ $sv=Get-Service $nm -ErrorAction SilentlyContinue; if(-not $sv){ $skip += $nm } elseif($sv.Status -eq 'Stopped'){ $off += $nm } else { $still += $nm } }
+  foreach($nm in $picked){ $svc=Get-Service $nm -ErrorAction SilentlyContinue; if(-not $svc){ $skip += $nm } elseif($svc.Status -eq 'Stopped'){ $off += $nm } else { $still += $nm } }
   $m=@(); if($picked.Count -eq 0){ $m += 'Nothing was checked.' }
   if($off.Count){ $m += ('Stopped and set to Disabled: ' + ($off -join ', ') + '.') }
   if($still.Count){ $m += ('Set to Disabled but still running right now: ' + ($still -join ', ') + '. Windows would not stop it while it is in use. It will stay off after a restart.') }
