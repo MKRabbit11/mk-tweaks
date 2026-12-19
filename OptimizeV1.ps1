@@ -12,7 +12,7 @@ if(-not $pr.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){
   Start-Sleep 4
   exit
 }
-$script:AppVersion = '19.43'
+$script:AppVersion = '19.44'
 # Only one copy at a time. A second launch asks the first one (maybe hidden in the tray) to show its window, then quits.
 $script:isFirst=$false
 $script:mutex = New-Object Threading.Mutex($true,'Global\PCTweakerSingleInstance',[ref]$script:isFirst)

@@ -8,5 +8,7 @@ go build -trimpath -ldflags='-s -w' -o MK-Tweaks.exe .
 # Go cannot embed a Windows icon itself, and the build above rewrites the whole file,
 # so the icon resource goes in afterwards. icon.ico is produced by make-icon.ps1.
 & (Join-Path $PSScriptRoot 'set-icon.ps1')
+# Name, maker and version, shown under Properties > Details.
+& (Join-Path $PSScriptRoot 'set-version.ps1')
 Get-Item MK-Tweaks.exe | Select-Object Name,Length
 
